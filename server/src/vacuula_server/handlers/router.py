@@ -6,6 +6,7 @@ from vacuula_server.handlers.route_matcher import BrainslugHandler, BEEHIVE_ROUT
 import json
 import socket
 import uuid
+from urllib.parse import urlsplit
 
 from pathlib import Path
 import mimetypes
@@ -29,20 +30,20 @@ def _is_within_web_root(path: Path) -> bool:
 class RouterHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def end_headers(self):
-        """Override to add CORS headers to app responses"""
-        if (self.path.startswith("/api/")):
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        super().end_headers()
-
-    def do_OPTIONS(self):
-        """Handle CORS preflight requests"""
-        self.send_ok()
-
     def log_message(self, format, *args):
         logger.info("%s - - [%s] %s" % (self.client_address[0], self.log_date_time_string(), format % args))
+
+    def is_cross_site_request(self) -> bool:
+        """True if a browser sent this request on behalf of another site."""
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None:
+            # "same-site" is still another origin, e.g. another port on this host.
+            return site not in ("same-origin", "none")
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return False
+        # HA Ingress forwards with X-Forwarded-Host; a cross-site page can't set it without a (failing) preflight.
+        return urlsplit(origin).netloc not in (self.headers.get("Host"), self.headers.get("X-Forwarded-Host"))
 
     def read_data(self):
         try:
@@ -124,6 +125,9 @@ class RouterHandler(BaseHTTPRequestHandler):
         accept = self.headers.get("Accept", "")
         
         if self.path.startswith("/api/"):
+            if self.is_cross_site_request():
+                logger.warning("Blocked cross-site %s %s from origin %s", self.command, self.path, self.headers.get("Origin"))
+                return self.send_error_response(403, "Cross-site request blocked")
             return BrainslugHandler(APP_ROUTES, self)
         elif accept == "application/vnd.neato.beehive.v1+json":
             return BrainslugHandler(BEEHIVE_ROUTES, self)

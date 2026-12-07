@@ -5,6 +5,8 @@ from vacuula_server.constants import MAPS_DIR
 from vacuula_server.gen3.data import Gen3Data
 from vacuula_server.gen3.utils import get_robot_serial
 from vacuula_server.gen3.map_utils import parse_session
+from vacuula_server.gen3.handlers.s3_upload import create_upload_policy, is_valid_upload_target
+from vacuula_server.generation import get_robot_by_serial
 from vacuula_server.db import get_session, db_commit
 from vacuula_server.models.robot import Robot
 from vacuula_server.models.persistent_map import PersistentMap
@@ -90,6 +92,18 @@ def upload_init(req: RouterHandler, upload_type: Literal["maps", "logs"]) -> Non
         req.send_bad_request("upload id missing")
         return
 
+    if not is_valid_upload_target(serial, upload_type, map_id):
+        logger.error("Rejected upload init with unsafe serial, type or id for robot %s", serial)
+        req.send_bad_request("invalid upload target")
+        return
+
+    if get_robot_by_serial(serial) is None:
+        logger.error("Rejected upload init for unknown robot %s", serial)
+        req.send_not_found("Robot not found")
+        return
+
+    policy, signature = create_upload_policy(serial, upload_type, map_id)
+
     res = {
         "id": map_id,
         "post_url": "vacuula.local",
@@ -97,8 +111,8 @@ def upload_init(req: RouterHandler, upload_type: Literal["maps", "logs"]) -> Non
             "key": serial,
             "AWSAccessKeyId": upload_type,
             "acl": "vacuula-unused",
-            "policy": "vacuula-unused",
-            "signature": map_id,
+            "policy": policy,
+            "signature": signature,
             "Content-Type": "application/octet-stream",
             "success_action_status": "201"
         }
